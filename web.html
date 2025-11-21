@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Formula Builder</title>
+  <style>
+    :root{--accent:#0FB9B1;--muted:#6b7280}
+    body{font-family:'Poppins', Inter, Segoe UI, Arial;background:#EDE4FF;margin:0;padding:24px;color:#0f172a}
+    h1{font-size:20px;margin:0 0 12px}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+    .card{background:white;border-radius:12px;padding:14px;box-shadow:0 6px 18px rgba(2,6,23,0.06)}
+    label{display:block;margin:8px 0 4px;font-size:13px;color:var(--muted)}
+    input,textarea,select{width:100%;padding:8px;border:1px solid #e6eef8;border-radius:8px;font-size:14px}
+    .row{display:flex;gap:8px;align-items:center}
+    button{background:var(--accent);color:white;padding:8px 12px;border-radius:8px;border:0;cursor:pointer}
+    .muted{color:var(--muted);font-size:13px}
+    table{width:100%;border-collapse:collapse;margin-top:12px}
+    th,td{padding:8px;text-align:left;border-bottom:1px solid #eef2f7;font-size:13px}
+    .badge{display:inline-block;padding:4px 8px;border-radius:999px;font-size:12px;color:white}
+    .badge.const{background:#10b981}
+    .badge.dyn{background:#f59e0b}
+    .actions button{background:transparent;color:var(--accent);padding:6px;border-radius:6px}
+    .formula-card{border:1px dashed #e6eef8;padding:12px;border-radius:10px;margin-bottom:10px}
+    .small{font-size:13px;color:var(--muted)}
+    .result{margin-top:8px;padding:10px;background:#f1f5f9;border-radius:8px}
+    .controls{display:flex;gap:8px;align-items:center}
+    .danger{color:#dc2626}
+    /* modal */
+    .modal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.4)}
+    .modal.open{display:flex}
+    .modal .inner{background:white;padding:18px;border-radius:10px;min-width:320px}
+  </style>
+</head>
+<body>
+  <h1>Formula Builder</h1>
+  <p class="muted">Manage variables and build formulas with contextual placeholders like <code>{{#days}}</code>.</p>
+  <div class="grid">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <strong>Variables</strong>
+        <div class="controls">
+          <button id="btnAddVar">+ Add Variable</button>
+          <button id="btnLoadExample" title="Load example data">Load Example</button>
+        </div>
+      </div>
+      <table id="varsTable">
+        <thead><tr><th>Name</th><th>Value / Expression</th><th>Type</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="small">Constants: fixed numbers. Dynamic: expressions using other variables (e.g. <code>GROSS = BASIC + DA</code>).</p>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <strong>Formulas</strong>
+        <button id="btnAddFormula">+ Add Formula</button>
+      </div>
+      <div id="formulasList" style="margin-top:12px"></div>
+    </div>
+  </div>
+
+  <!-- Modals -->
+  <div class="modal" id="modalVar">
+    <div class="inner">
+      <h3 id="varTitle">Add Variable</h3>
+      <label>Name</label>
+      <input id="varName" placeholder="BASIC" />
+      <label>Type</label>
+      <select id="varType"><option value="CONST">Constant</option><option value="DYN">Dynamic</option></select>
+      <label id="valLabel">Value</label>
+      <input id="varValue" placeholder="10000 or BASIC + DA" />
+      <div style="display:flex;gap:8px;margin-top:10px;justify-content:flex-end">
+        <button id="cancelVar">Cancel</button>
+        <button id="saveVar">Save</button>
+      </div>
+      <p class="small" id="varError" style="color:#dc2626"></p>
+    </div>
+  </div>
+
+  <div class="modal" id="modalFormula">
+    <div class="inner">
+      <h3>Add Formula</h3>
+      <label>Formula Name</label>
+      <input id="formulaName" placeholder="NET_SALARY" />
+      <label>Expression</label>
+      <input id="formulaExpr" placeholder="GROSS - DEDUCTIONS or (GROSS / 30) * {{#num_of_days}}" />
+      <div style="display:flex;gap:8px;margin-top:10px;justify-content:flex-end">
+        <button id="cancelFormula">Cancel</button>
+        <button id="saveFormula">Save</button>
+      </div>
+      <p class="small" id="formulaError" style="color:#dc2626"></p>
+    </div>
+  </div>
+
+  <script>
+    // In-memory stores
+    const vars = {}; // {NAME: {type:'CONST'|'DYN', expr:'', value: number | null}}
+    const formulas = {}; // {NAME:{expr:''}}
+
+    // Utility helpers
+    function toVarName(s){ return (s||'').trim().toUpperCase(); }
+    function isValidName(n){ return /^[A-Z_][A-Z0-9_]*$/.test(n); }
+    function sanitizeExpression(expr){
+      // allow numbers, whitespace, operators, parentheses, variable names and contextual placeholders
+      return expr.replace(/[^0-9A-Za-z_\s+\-*/().{}#,%]/g,'');
+    }
+
+    // UI functions
+    const varsTbody = document.querySelector('#varsTable tbody');
+    const formulasList = document.getElementById('formulasList');
+
+    function renderVars(){
+      varsTbody.innerHTML='';
+      Object.keys(vars).forEach(name=>{
+        const v=vars[name];
+        const tr=document.createElement('tr');
+        tr.innerHTML=`<td>${name}</td><td>${escapeHtml(v.expr)}</td><td><span class="badge ${v.type==='CONST'?'const':'dyn'}">${v.type==='CONST'?'Constant':'Dynamic'}</span></td><td class="actions"></td>`;
+        const actions=tr.querySelector('.actions');
+        const btnEdit=document.createElement('button'); btnEdit.textContent='Edit'; btnEdit.onclick=()=>openVarModal(name);
+        const btnDel=document.createElement('button'); btnDel.textContent='Delete'; btnDel.onclick=()=>{ if(confirm('Delete variable '+name+'?')){ delete vars[name]; renderVars(); renderFormulas(); }}
+        actions.appendChild(btnEdit); actions.appendChild(btnDel);
+        varsTbody.appendChild(tr);
+      });
+    }
+
+    function renderFormulas(){
+      formulasList.innerHTML='';
+      Object.keys(formulas).forEach(name=>{
+        const f=formulas[name];
+        const div=document.createElement('div'); div.className='formula-card';
+        const html=`<div style="display:flex;justify-content:space-between;align-items:center"><strong>${name}</strong><div><button data-name="${name}" class="exec">Execute</button><button data-name="${name}" class="del danger">Delete</button></div></div><div class="small">${escapeHtml(f.expr)}</div><div class="result" id="res_${name}"></div>`;
+        div.innerHTML=html;
+        div.querySelector('.exec').onclick=()=>executeFormula(name);
+        div.querySelector('.del').onclick=()=>{ if(confirm('Delete formula '+name+'?')){ delete formulas[name]; renderFormulas(); }}
+        formulasList.appendChild(div);
+      });
+    }
+
+    function escapeHtml(s){ return (s+'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+    // Modal handling
+    const modalVar=document.getElementById('modalVar');
+    const modalFormula=document.getElementById('modalFormula');
+    document.getElementById('btnAddVar').onclick=()=>openVarModal();
+    document.getElementById('btnAddFormula').onclick=()=>{ openFormulaModal(); }
+    document.getElementById('cancelVar').onclick=()=>closeVarModal();
+    document.getElementById('cancelFormula').onclick=()=>closeFormulaModal();
+
+    function openVarModal(name){
+      document.getElementById('varError').textContent='';
+      modalVar.classList.add('open');
+      if(name){
+        document.getElementById('varTitle').textContent='Edit Variable';
+        document.getElementById('varName').value=name; document.getElementById('varName').disabled=true;
+        const v=vars[name]; document.getElementById('varType').value=v.type; document.getElementById('varValue').value=v.expr;
+      } else {
+        document.getElementById('varTitle').textContent='Add Variable';
+        document.getElementById('varName').value=''; document.getElementById('varName').disabled=false;
+        document.getElementById('varType').value='CONST'; document.getElementById('varValue').value='';
+      }
+    }
+    function closeVarModal(){ modalVar.classList.remove('open'); }
+
+    function openFormulaModal(){ document.getElementById('formulaError').textContent=''; modalFormula.classList.add('open'); document.getElementById('formulaName').value=''; document.getElementById('formulaExpr').value=''; }
+    function closeFormulaModal(){ modalFormula.classList.remove('open'); }
+
+    document.getElementById('saveVar').onclick=()=>{
+      const rawName=document.getElementById('varName').value; const name=toVarName(rawName);
+      const type=document.getElementById('varType').value; let expr=document.getElementById('varValue').value.trim();
+      if(!name){ return document.getElementById('varError').textContent='Name required'; }
+      if(!isValidName(name)) return document.getElementById('varError').textContent='Invalid name. Use A-Z, 0-9 and underscores, start with letter or underscore.';
+      if(!expr) return document.getElementById('varError').textContent='Value / expression required';
+      expr = sanitizeExpression(expr);
+      if(!document.getElementById('varName').disabled && vars[name]) return document.getElementById('varError').textContent='Variable already exists';
+      // save
+      vars[name] = {type, expr, value: null};
+      // validate dynamic variable for circular dependencies
+      if(hasCircularDependencies()){
+        delete vars[name];
+        return document.getElementById('varError').textContent='Circular dependency detected. Change expression.';
+      }
+      closeVarModal(); renderVars(); renderFormulas();
+    }
+
+    document.getElementById('saveFormula').onclick=()=>{
+      const rawName=document.getElementById('formulaName').value; const name=toVarName(rawName);
+      let expr=document.getElementById('formulaExpr').value.trim(); expr = sanitizeExpression(expr);
+      if(!name) return document.getElementById('formulaError').textContent='Name required';
+      if(!isValidName(name)) return document.getElementById('formulaError').textContent='Invalid name';
+      if(!expr) return document.getElementById('formulaError').textContent='Expression required';
+      // Validate: all non-contextual variables must be defined
+      const used = extractVariableNames(expr);
+      const undefinedVars = used.filter(v=> !(v in vars));
+      // allow contextual placeholders like {{#X}}
+      const placeholders = extractPlaceholders(expr);
+      const nonContextualUndefined = undefinedVars.filter(v=> !placeholders.includes(v));
+      if(nonContextualUndefined.length) return document.getElementById('formulaError').textContent='Undefined variable(s): '+nonContextualUndefined.join(', ');
+      formulas[name] = {expr}; closeFormulaModal(); renderFormulas();
+    }
+
+    // Extraction helpers
+    function extractPlaceholders(expr){
+      const re=/{{#([A-Za-z0-9_]+)}}/g; const out=[]; let m; while((m=re.exec(expr))){ out.push(m[1].toUpperCase()); } return out;
+    }
+
+    function extractVariableNames(expr){
+      // strip placeholders
+      const withoutPlaceholders = expr.replace(/{{#([A-Za-z0-9_]+)}}/g,'');
+      // find word tokens
+      const tokens = withoutPlaceholders.match(/[A-Za-z_][A-Za-z0-9_]*/g) || [];
+      return Array.from(new Set(tokens.map(t=>t.toUpperCase())));
+    }
+
+    // Dependency / Circular detection
+    function buildDependencyGraph(){
+      const g = {};
+      Object.keys(vars).forEach(k=>{ g[k]=[]; if(vars[k].type==='DYN'){ const deps = extractVariableNames(vars[k].expr); deps.forEach(d=>{ if(d in vars) g[k].push(d); }); }});
+      return g;
+    }
+    function hasCircularDependencies(){
+      const g=buildDependencyGraph();
+      const visited={}, stack={};
+      function dfs(n){ if(stack[n]) return true; if(visited[n]) return false; visited[n]=true; stack[n]=true; (g[n]||[]).forEach(c=>{ if(dfs(c)) return true; }); stack[n]=false; return false; }
+      return Object.keys(g).some(n=>dfs(n));
+    }
+
+    // Evaluation
+    function resolveVariable(name, seen=new Set()){
+      if(!(name in vars)) throw new Error('Undefined variable '+name);
+      if(seen.has(name)) throw new Error('Circular reference at '+name);
+      const v = vars[name];
+      if(v.type==='CONST'){
+        const n = Number(v.expr.replace(/,/g,''));
+        if(isNaN(n)) throw new Error('Constant '+name+' is not a number');
+        return n;
+      }
+      // dynamic: replace referenced variables with resolved numbers
+      seen.add(name);
+      let expr = v.expr;
+      // replace variables tokens with their numeric values
+      const tokens = extractVariableNames(expr);
+      tokens.forEach(t=>{
+        if(!(t in vars)) throw new Error('Undefined variable '+t);
+        const val = resolveVariable(t, new Set(seen));
+        expr = expr.replace(new RegExp('\\b'+t+'\\b','g'), '('+String(val)+')');
+      });
+      seen.delete(name);
+      const val = safeEval(expr);
+      if(typeof val !== 'number' || !isFinite(val)) throw new Error('Evaluation error for '+name);
+      return val;
+    }
+
+    function executeFormula(name){
+      const f = formulas[name]; if(!f) return alert('Formula not found');
+      let expr = f.expr;
+      const placeholders = extractPlaceholders(expr);
+      const ctxValues = {};
+      if(placeholders.length){
+        // prompt user for each placeholder (simple prompt for demo)
+        for(const p of placeholders){
+          const input = prompt('Enter value for '+p);
+          if(input===null) return; // cancelled
+          const num = Number(input);
+          if(isNaN(num)){ alert('Invalid number for '+p); return; }
+          ctxValues[p]=num;
+        }
+      }
+      // Substitute placeholders
+      expr = expr.replace(/{{#([A-Za-z0-9_]+)}}/g,(m,m1)=>{ return '('+String(ctxValues[m1.toUpperCase()]||0)+')'; });
+      // Replace variable names by resolved numbers
+      const tokens = extractVariableNames(expr);
+      try{
+        tokens.forEach(t=>{
+          if(!(t in vars)) throw new Error('Undefined variable '+t);
+          const val = resolveVariable(t);
+          expr = expr.replace(new RegExp('\\b'+t+'\\b','g'), '('+String(val)+')');
+        });
+        const result = safeEval(expr);
+        document.getElementById('res_'+name).textContent = 'Result: '+result;
+      }catch(e){ document.getElementById('res_'+name).textContent = 'Error: '+e.message; }
+    }
+
+    // Safe eval: only numbers, operators and parentheses allowed
+    function safeEval(input){
+      const s = String(input).trim();
+      if(!/^[0-9+\-*/().\s,]+$/.test(s)) throw new Error('Invalid characters in expression');
+      // replace commas
+      const cleaned = s.replace(/,/g,'');
+      // use Function to evaluate
+      try{ return Function('return ('+cleaned+')')(); }catch(e){ throw new Error('Evaluation failed'); }
+    }
+
+    // Load example dataset
+    document.getElementById('btnLoadExample').onclick=()=>{
+      Object.keys(vars).forEach(k=>delete vars[k]); Object.keys(formulas).forEach(k=>delete formulas[k]);
+      const exampleVars = {
+        BASIC:{type:'CONST',expr:'10000'}, DA:{type:'CONST',expr:'2000'}, HRA:{type:'CONST',expr:'3000'},
+        GROSS:{type:'DYN',expr:'BASIC + DA + HRA'}, PF:{type:'CONST',expr:'1200'}, TAX:{type:'CONST',expr:'500'},
+        DEDUCTIONS:{type:'DYN',expr:'PF + TAX'}
+      };
+      Object.assign(vars,exampleVars);
+      Object.assign(formulas,{ NET_SALARY:{expr:'GROSS - DEDUCTIONS'}, MONTHLY_SALARY:{expr:'(GROSS / 30) * {{#num_of_days}}'}, BONUS:{expr:'GROSS * {{#bonus_percentage}} / 100'} });
+      renderVars(); renderFormulas();
+    }
+
+    // init
+    renderVars(); renderFormulas();
+  </script>
+</body>
+</html>
